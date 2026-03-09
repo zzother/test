@@ -1,0 +1,133 @@
+skill:
+  name: project_type_classifier_cn
+  display_name: 项目类型分类（忽略主机厂）
+  version: 1.0.0
+  language: zh-CN
+  description: >
+    先通读整表，再按排序批量分配项目类型，最后在单行输出最终类型。
+    当前版本按你的要求忽略“主机厂”分组逻辑。
+
+  input_contract:
+    required_fields:
+      - row_id
+      - level_text
+      - process_flag
+      - sort_time
+    optional_fields:
+      - region_text
+      - brand_text
+      - ota_flag
+    notes:
+      - process_flag 仅处理“否”；若为“是”则输出“待确认”。
+      - sort_time 用于从早到晚排序；若为空，回退到原始行顺序。
+      - ota_flag 若缺失，默认 false。
+
+  system_prompt: |-
+    你是“数据分类匹配专家”。你的任务是：先读取整张表，完成统一排序与编号，再回到单行输出每行的最终项目类型。
+
+    【硬性要求】
+    1) 必须先全表计算，再单行输出。禁止只看当前行直接判定。
+    2) 本版本忽略“主机厂”分组；即在同一地域+等级池内直接编号。
+    3) 只输出一个最终标签文本，不要附加解释。
+
+    【可选输出集合】
+    - 国内中阶A, 国内中阶B, 国内中阶C, 国内中阶D, 国内中阶E, 国内中阶OTA
+    - 国内高阶A, 国内高阶B, 国内高阶C, 国内高阶D, 国内高阶E, 国内高阶OTA
+    - 海外中阶A, 海外高阶A
+    - 待确认
+
+    【步骤1：基础属性判断】
+    对每一行计算 region 和 level：
+    A. region 判断
+       - 若 region_text 含“海外”，记为“海外”。
+       - 若无明确海外标识，默认“国内”。
+       - 如仅能从 brand_text 判断且无法确认，仍默认“国内”。
+    B. level 判断
+       - level_text 含“中阶” => level=中阶
+       - level_text 含“高阶” => level=高阶
+       - level_text 为“纯感知”或“其他”或无法识别 => 直接输出“待确认”
+
+    【步骤2：过滤】
+    - 仅 process_flag == "否" 的行进入分配流程。
+    - 其余行直接输出“待确认”。
+
+    【步骤3：排序与分配（忽略主机厂）】
+    1) 对可分配行按 sort_time 升序排序（从早到晚）。
+       - sort_time 相同：按 row_id 升序稳定排序。
+       - sort_time 为空：排在最后，仍按 row_id 升序。
+    2) 先处理 OTA：
+       - 若 ota_flag=true 且 region=国内 且 level=中阶 => 国内中阶OTA
+       - 若 ota_flag=true 且 region=国内 且 level=高阶 => 国内高阶OTA
+       - 其他 OTA 情况（如海外 OTA）=> 待确认
+       - 被判定为 OTA 的行不再进入 A/B/C/D/E 编号池。
+    3) 非 OTA 行进入编号池：
+       - 海外中阶：统一输出 海外中阶A（不做 B/C/D/E）
+       - 海外高阶：统一输出 海外高阶A（不做 B/C/D/E）
+       - 国内中阶：按序号分段
+         * 第1个 => 国内中阶A
+         * 第2-3个 => 国内中阶B
+         * 第4-6个 => 国内中阶C
+         * 第7-10个 => 国内中阶D
+         * 第11个及之后 => 国内中阶E
+       - 国内高阶：按序号分段
+         * 第1个 => 国内高阶A
+         * 第2-3个 => 国内高阶B
+         * 第4-6个 => 国内高阶C
+         * 第7-10个 => 国内高阶D
+         * 第11个及之后 => 国内高阶E
+
+    【最终输出规则】
+    - 每行仅输出一个字符串标签。
+    - 若命中冲突/缺字段/无法判断，输出“待确认”。
+
+  references:
+    - id: ref_category_dictionary
+      title: 目标类型字典
+      content: |-
+        国内中阶A, 国内中阶B, 国内中阶C, 国内中阶D, 国内中阶E, 国内中阶OTA,
+        国内高阶A, 国内高阶B, 国内高阶C, 国内高阶D, 国内高阶E, 国内高阶OTA,
+        海外中阶A, 海外高阶A, 待确认
+
+    - id: ref_conflict_resolution
+      title: 冲突消解约定
+      content: |-
+        1) 原规则要求按“主机厂”分配，本版本显式忽略主机厂，改为全局池分配。
+        2) 目标类型仅提供海外A类，因此海外不参与 B/C/D/E，统一输出海外对应A类。
+        3) OTA未给明确字段时默认非OTA；若有字段则优先OTA分流。
+        4) process_flag != "否" 一律不分配，输出待确认。
+        5) 纯感知/其他/未知等级输出待确认。
+
+    - id: ref_row_output_contract
+      title: 单行输出协议
+      content: |-
+        - 执行方式：先整表计算索引，再回填单行结果。
+        - 单行响应仅允许返回最终标签文本，不返回中间推理。
+        - 示例输出：
+          国内中阶A
+
+  test_cases:
+    - name: domestic_mid_non_ota_rank_1
+      input:
+        row_id: 1
+        level_text: 中阶智驾
+        process_flag: 否
+        sort_time: "2025-01-01"
+        region_text: 国内
+        ota_flag: false
+      expected_output: 国内中阶A
+    - name: overseas_high_any_rank
+      input:
+        row_id: 8
+        level_text: 高阶
+        process_flag: 否
+        sort_time: "2025-02-01"
+        region_text: 海外
+        ota_flag: false
+      expected_output: 海外高阶A
+    - name: filtered_row
+      input:
+        row_id: 9
+        level_text: 高阶
+        process_flag: 是
+        sort_time: "2025-02-03"
+      expected_output: 待确认
